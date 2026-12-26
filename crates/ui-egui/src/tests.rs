@@ -918,6 +918,55 @@ fn copied_shapes_are_offered_as_a_picture_and_still_paste_as_shapes() {
     assert_eq!(pictures(&harness), 1, "another program's picture is pasted as a picture");
 }
 
+/// A copied slide with no title offers other programs nothing, so the picture of shapes copied
+/// before it stays on the clipboard. A paste still pastes the slide: before, it pasted that picture.
+#[test]
+fn a_slide_copied_after_shapes_is_what_a_paste_brings_back() {
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.run_steps(2);
+    harness.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
+    harness.event(egui::Event::Copy);
+    harness.run_steps(2);
+    let ctx = harness.ctx.clone();
+    let reply = harness.state_mut().run("edit.copy", json!({"scope": "slides", "picture": true})).unwrap();
+    assert_eq!(reply["text"], "", "an untitled slide");
+    harness.state_mut().offer_clipboard(&ctx, &reply);
+    let counts = |h: &egui_kittest::Harness<'_, SlideApp>| {
+        let doc = &h.state().session.active().unwrap().doc;
+        (doc.slides.len(), doc.slides[0].shapes.len())
+    };
+    let (slides, shapes) = counts(&harness);
+    harness.event(egui::Event::PasteImage(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED))));
+    harness.run_steps(2);
+    assert_eq!(counts(&harness), (slides + 1, shapes), "the slide is pasted, not the earlier shapes' picture");
+}
+
+/// Where the host kept only the picture of copied shapes, Paste Text Only still pastes their text.
+#[test]
+fn paste_text_only_pastes_copied_shapes_text_beside_their_picture() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let clipboard = ClipboardHandle::of(&h.ctx);
+    let id = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    h.state_mut().session.execute("text.edit", &json!({"id": id})).unwrap();
+    h.event(egui::Event::Text("Aurora".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.exit", &json!({})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    h.run_steps(2);
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    // As the desktop hosts do with a picture-first offer: the picture alone.
+    let png = clipboard.read(&["image/png"]).unwrap().expect("the copy offers a picture").data;
+    assert_eq!(clipboard.offer(&[ClipItem::custom("image/png", png)]).unwrap(), Written::Written);
+
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    assert!(craft::ui::runtime::commands::fire(&h.ctx, "edit.pasteText", craft::ui::runtime::commands::FireSource::Menu));
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().text(), "Aurora");
+}
+
 /// #188: Ctrl/Cmd+A with the slide thumbnail pane focused selects every slide; with the
 /// canvas focused it still selects shapes.
 #[test]

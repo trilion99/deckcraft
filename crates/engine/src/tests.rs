@@ -470,6 +470,23 @@ fn copy_and_cut_answer_with_a_picture_of_the_copied_shapes() {
     assert!(text.get("png").is_none(), "copied text is text");
 }
 
+/// Shapes too far apart to draw at full size are drawn smaller, whole: the picture keeps the
+/// proportions of what was copied. Before, the far side was cut off at the renderer's limit.
+#[test]
+fn a_picture_of_far_apart_shapes_is_scaled_down_not_cropped() {
+    let mut s = session();
+    let far = f64::from(deckcraft_render::MAX_SIDE) * 2.0;
+    let mut insert = |x: f64| s.execute("shape.insert", &json!({"preset": "rect", "rect": [x, 0, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let ids = [insert(0.0), insert(far)];
+    s.execute("edit.select", &json!({"ids": ids})).unwrap();
+    let reply = s.execute("edit.copy", &json!({"picture": true})).unwrap();
+    let png = crate::cmd::base64_decode(reply["png"].as_str().expect("a picture")).unwrap();
+    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+    // The copied row is over 300 times as wide as it is tall; cut off at the limit it was about 70 times.
+    let (drawn, copied) = (f64::from(image.width()) / f64::from(image.height()), (far + 100.0) / 100.0);
+    assert!(image.width() <= deckcraft_render::MAX_SIDE && drawn > copied * 0.5, "{}x{}", image.width(), image.height());
+}
+
 /// A shape copied or cut from inside a group pastes where it was drawn: on another slide in the
 /// same place, on its own slide offset as any paste there is. Its box is mapped out through each
 /// group around it, however the groups were moved, stretched, turned or flipped. Before, the

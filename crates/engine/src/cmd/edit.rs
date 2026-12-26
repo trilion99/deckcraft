@@ -195,19 +195,22 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let caret = copying_caret(s);
     let t = copy_inner(s, p)?;
     let html = if caret { String::new() } else { copied_html(s) };
-    Ok(with_picture(s, p, caret, json!({"text": t, "html": html})))
+    Ok(with_picture(s, p, "edit.copy", caret, json!({"text": t, "html": html})))
 }
 
 /// Pixels per point of the picture a copy offers other programs.
 const PICTURE_SCALE: f64 = 2.0;
 
+/// The most pixels that picture has; a larger selection is drawn at fewer pixels per point.
+const PICTURE_PIXELS: f64 = 16_000_000.0;
+
 /// Adds `png` to a copy's `reply` when `{picture: true}` asked for it: the copied shapes as a
 /// base64 PNG, for programs that paste pictures. Copied text and copied slides have none, and
 /// what can't be drawn leaves the reply as it was.
-fn with_picture(s: &Session, p: &Value, caret: bool, mut reply: Value) -> Value {
+fn with_picture(s: &Session, p: &Value, cmd: &str, caret: bool, mut reply: Value) -> Value {
     if !caret
         && bool_or(p, "picture", false)
-        && let Some(png) = copied_png(s)
+        && let Some(png) = copied_png(s, cmd)
     {
         reply["png"] = json!(base64_encode(&png));
     }
@@ -215,12 +218,14 @@ fn with_picture(s: &Session, p: &Value, caret: bool, mut reply: Value) -> Value 
 }
 
 /// The PNG of the shapes just copied, as Paste Special › Picture draws them. Drawn from the
-/// clipboard, so a cut's picture shows what it removed.
-fn copied_png(s: &Session) -> Option<Vec<u8>> {
-    if s.clipboard.shapes.is_empty() {
-        return None;
-    }
-    Some(draw_copied_shapes(s, "edit.copy", PICTURE_SCALE).ok()?.0.to_png_at(deckcraft_render::dpi_for_scale(PICTURE_SCALE)))
+/// clipboard, so a cut's picture shows what it removed. A selection too large for
+/// [`PICTURE_PIXELS`] or the renderer's longest side is drawn smaller, never cropped.
+fn copied_png(s: &Session, cmd: &str) -> Option<Vec<u8>> {
+    let xs: Vec<deckcraft_geom::Xfrm> = s.clipboard.shapes.iter().filter_map(|x| x.xfrm).collect();
+    let b = super::arrange::union_bounds(&xs)?.inflate(8.0, 8.0);
+    let (w, h) = (b.width().max(1.0), b.height().max(1.0));
+    let scale = PICTURE_SCALE.min((PICTURE_PIXELS / (w * h)).sqrt()).min(f64::from(deckcraft_render::MAX_SIDE) / w.max(h));
+    Some(draw_copied_shapes(s, cmd, scale).ok()?.0.to_png_at(deckcraft_render::dpi_for_scale(scale)))
 }
 
 /// HTML for what was just copied, when it is text (a selection, or the text on the copied shapes).
@@ -249,7 +254,7 @@ fn cut(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let html = copied_html(s);
     delete(s, p)?;
-    Ok(with_picture(s, p, false, json!({"text": t, "html": html})))
+    Ok(with_picture(s, p, "edit.cut", false, json!({"text": t, "html": html})))
 }
 
 /// Give pasted shapes fresh ids (groups included) and return the old-to-new map. Connector ends
